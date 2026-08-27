@@ -74,15 +74,22 @@ examples. Without it every example build fails with `File
 ## Releasing
 
 `publish.yml` fires on a **published GitHub release** and needs the `NPM_TOKEN`
-secret (an npm automation token). It re-runs `typecheck` and `test`, refuses to
-publish when the release tag and `package.json` version disagree, and publishes
-with `--provenance`, which is why the job grants `id-token: write` and why
-`package.json` carries a `repository` field — npm rejects the attestation if it
-does not match the building repo. A prerelease goes out under the `next` dist-tag.
+secret (an npm automation token). It re-runs `typecheck` and `test`, writes the
+version from the release tag into `package.json` (the tag, not the checked-in
+`version`, is what gets published), and publishes with `--provenance`, which is
+why the job grants `id-token: write` and why `package.json` carries a
+`repository` field — npm rejects the attestation if it does not match the
+building repo. A prerelease goes out under the `next` dist-tag.
+
+After a successful publish the job re-applies that version on top of
+`origin/master` and pushes it as `chore: release v<version>`, so the checked-in
+`version` catches up on its own. This needs `contents: write` and a `master`
+that accepts a push from `github-actions[bot]`.
 
 `prepack` runs `npm run build`, so `dist/` is always compiled from the tag being
-published rather than whatever happened to be on disk. To cut a release: bump
-`version`, tag `v<version>`, publish the release on GitHub.
+published rather than whatever happened to be on disk. To cut a release: tag
+`v<version>` and publish the release on GitHub — bumping `version` by hand first
+is optional.
 
 ## Toolchain gotchas
 

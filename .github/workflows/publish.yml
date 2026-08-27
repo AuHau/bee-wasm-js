@@ -9,7 +9,8 @@ jobs:
     runs-on: ubuntu-latest
 
     permissions:
-      contents: read
+      # The version written back to master is pushed with this token.
+      contents: write
       # Lets npm mint a provenance attestation for the published tarball.
       id-token: write
 
@@ -30,17 +31,13 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
-      # A release tagged v0.2.0 must carry version 0.2.0. Publishing a
-      # mismatched version is not something npm can undo.
-      - name: Check the tag matches package.json
+      # The tag is the source of truth for the version: v0.2.0 publishes
+      # 0.2.0, whatever package.json happened to say. Runs after `npm ci` so
+      # the lockfile it rewrites is the installed one.
+      - name: Take the version from the release tag
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          pkg="$(node -p 'require("./package.json").version')"
-          if [ "$tag" != "$pkg" ]; then
-            echo "release tag is '$GITHUB_REF_NAME' (version '$tag') but package.json says '$pkg'" >&2
-            exit 1
-          fi
-          echo "publishing $pkg"
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
 
       # tsc -> dist/, which is what `files` ships. `prepack` runs this again
       # under `npm publish`; doing it here surfaces a build failure before
@@ -54,3 +51,20 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_TAG: ${{ github.event.release.prerelease && 'next' || 'latest' }}
+
+      # Master carries the version that was just published. The bump is
+      # re-applied on top of origin/master rather than pushed from the tag's
+      # detached HEAD, so nothing that landed since the tag is clobbered.
+      - name: Write the version back to master
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin master
+          git checkout -f -B master origin/master
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          if git diff --quiet -- package.json package-lock.json; then
+            echo "master is already at $VERSION"
+            exit 0
+          fi
+          git commit -m "chore: release v$VERSION" -- package.json package-lock.json
+          git push origin master
