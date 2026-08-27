@@ -105,7 +105,6 @@ export class BeeClient {
       accept,
       "content-type": "application/octet-stream",
     };
-    setLimit(headers, "swarm-wasm-fuel-limit", options.fuel);
     setLimit(headers, "swarm-wasm-memory-limit", options.memory);
     setLimit(headers, "swarm-wasm-host-calls-limit", options.hostCalls);
     setLimit(headers, "swarm-wasm-host-bytes-limit", options.hostBytes);
@@ -135,14 +134,13 @@ export class BeeClient {
     }
 
     const headerStatus = response.headers.get("swarm-wasm-status") as Status | null;
-    const fuelConsumed = Number(response.headers.get("swarm-wasm-fuel-consumed") ?? 0);
 
     if (accept !== "application/json") {
       const output = new Uint8Array(await response.arrayBuffer());
       if (!headerStatus) {
         throw responseError(method, url, response, Buffer.from(output).toString("utf8"));
       }
-      return { status: headerStatus, output, fuelConsumed, httpStatus: response.status };
+      return { status: headerStatus, output, httpStatus: response.status };
     }
 
     const body = await readBody(response);
@@ -150,7 +148,6 @@ export class BeeClient {
       return {
         status: body.status,
         output: body.output ? new Uint8Array(Buffer.from(body.output, "base64")) : new Uint8Array(0),
-        fuelConsumed: body.fuelConsumed ?? fuelConsumed,
         trapMessage: body.trapMessage,
         httpStatus: response.status,
       };
@@ -163,7 +160,6 @@ export class BeeClient {
 interface ExecuteEnvelope {
   status: Status;
   output?: string;
-  fuelConsumed?: number;
   trapMessage?: string;
 }
 

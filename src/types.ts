@@ -53,16 +53,13 @@ export function codeName(code: number): string {
 /**
  * Verdict on an execution.
  *
- * `ok`, `out-of-fuel`, `trap` and `invalid-module` are verdicts on the program.
- * `host-error` is a failure local to the node and is never a statement about the
- * module.
+ * `ok`, `trap` and `invalid-module` are verdicts on the program. `host-error`
+ * is a failure local to the node and is never a statement about the module.
  */
-export type Status = "ok" | "out-of-fuel" | "trap" | "invalid-module" | "host-error";
+export type Status = "ok" | "trap" | "invalid-module" | "host-error";
 
 /** Budgets bounding one execution tree. Zero or absent means the default. */
 export interface Limits {
-  /** Deterministic gas budget. Carried by bee but not enforced by its engine. */
-  fuel?: number;
   /** Maximum linear memory, in bytes. */
   memory?: number;
   /** Exported function to invoke instead of `_start`. */
@@ -84,8 +81,6 @@ export const DEFAULT_DEPTH = 4;
 export interface ExecutionResult {
   status: Status;
   output: Uint8Array;
-  /** Always 0 today: bee's phase-0 engine does not meter fuel. */
-  fuelConsumed: number;
   trapMessage?: string;
 }
 

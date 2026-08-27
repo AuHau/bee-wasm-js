@@ -362,7 +362,6 @@ new MemoryHost({
   anything else fails loudly with the function's name rather than pretending it
   is invalid — the node provides all of preview1, so such a module may still run
   there. `HARNESS_WASI_FUNCTIONS` is the list.
-- **Fuel.** Neither bee's current engine nor the harness meters it.
 
 A custom host is just an object; it must be **synchronous**, because a host call
 is: the guest blocks inside `swarm_bytes_get` until the node answers.
@@ -396,7 +395,6 @@ const result = await client.execute(address, {
   hostCalls: 16,               // Swarm-Wasm-Host-Calls-Limit
   hostBytes: 1 << 20,          // Swarm-Wasm-Host-Bytes-Limit
   depth: 2,                    // Swarm-Wasm-Depth-Limit
-  fuel: 0,                     // carried by bee, not enforced by its engine
   memory: 16 << 20,            // Swarm-Wasm-Memory-Limit
 });
 ```

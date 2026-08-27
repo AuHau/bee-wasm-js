@@ -121,8 +121,7 @@ a node. Pass `new MemoryHost({ address })` to plug in a real hasher.
 
 The harness mirrors the shared call/byte budgets, the depth limit, the
 one-batch-per-execution rule and commit-on-success. It does not model network
-latency, retrieval failures, or fuel (bee's wazero engine has no gas metering
-either — `Fuel` is carried but unenforced).
+latency or retrieval failures.
 
 ## Sources of truth in bee
 

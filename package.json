@@ -2,7 +2,7 @@
   "name": "bee-wasm-js",
   "version": "0.1.0",
   "description": "Build, test and run Swarm WASM modules for Bee's experimental WASM compute engine",
-  "license": "BSD-3-Clause",
+  "license": "",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/AuHau/bee-wasm-js.git"

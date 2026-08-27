@@ -71,10 +71,7 @@ test("downloads bytes through bee-js", async (t) => {
 });
 
 test("maps limits onto the Swarm-Wasm headers", async (t) => {
-  const stub = stubFetch(
-    t,
-    json({ status: "ok", output: Buffer.from("done").toString("base64"), fuelConsumed: 0 })
-  );
+  const stub = stubFetch(t, json({ status: "ok", output: Buffer.from("done").toString("base64") }));
   const client = new BeeClient({ url: "http://node:1633" });
 
   const result = await client.execute("ab".repeat(32), {
@@ -84,7 +81,6 @@ test("maps limits onto the Swarm-Wasm headers", async (t) => {
     hostCalls: 8,
     hostBytes: 1024,
     depth: 2,
-    fuel: 5,
     memory: 65536,
   });
 
@@ -97,7 +93,6 @@ test("maps limits onto the Swarm-Wasm headers", async (t) => {
   assert.equal(call.headers["swarm-wasm-host-calls-limit"], "8");
   assert.equal(call.headers["swarm-wasm-host-bytes-limit"], "1024");
   assert.equal(call.headers["swarm-wasm-depth-limit"], "2");
-  assert.equal(call.headers["swarm-wasm-fuel-limit"], "5");
   assert.equal(call.headers["swarm-wasm-memory-limit"], "65536");
   assert.equal(call.headers["accept"], "application/json");
 });
@@ -106,11 +101,9 @@ test("returns a program verdict rather than throwing", async (t) => {
   // bee answers a trap with 400 carrying the same envelope a 200 does.
   stubFetch(
     t,
-    json(
-      { status: "trap", output: null, fuelConsumed: 0, trapMessage: "unreachable" },
-      400,
-      { "swarm-wasm-status": "trap" }
-    )
+    json({ status: "trap", output: null, trapMessage: "unreachable" }, 400, {
+      "swarm-wasm-status": "trap",
+    })
   );
   const client = new BeeClient({ url: "http://node:1633" });
 
@@ -151,7 +144,7 @@ test("reads the raw output when a binary representation is asked for", async (t)
 });
 
 test("sends no body on a GET", async (t) => {
-  const stub = stubFetch(t, json({ status: "ok", output: null, fuelConsumed: 0 }));
+  const stub = stubFetch(t, json({ status: "ok", output: null }));
   const client = new BeeClient({ url: "http://node:1633" });
 
   await client.execute("ab".repeat(32), { method: "GET", input: "ignored" });

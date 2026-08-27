@@ -157,7 +157,6 @@ function execute(
     return {
       status: "invalid-module",
       output: new Uint8Array(0),
-      fuelConsumed: 0,
       trapMessage: new ModuleVerificationError(problems).message,
       stderr: "",
     };
@@ -190,7 +189,6 @@ function execute(
   const finish = (status: Status, trapMessage?: string): ExecutionResult & { stderr: string } => ({
     status,
     output: Buffer.concat(status === "ok" || status === "trap" ? stdout : []),
-    fuelConsumed: 0,
     trapMessage,
     stderr: Buffer.concat(stderr).toString("utf8"),
   });
