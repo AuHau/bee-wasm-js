@@ -1,0 +1,56 @@
+name: publish
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      # Lets npm mint a provenance attestation for the published tarball.
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Ships an npm new enough for --provenance.
+          node-version: 24.x
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - run: npm ci
+
+      # The release is already public by the time this runs, so re-run the
+      # whole check here rather than trusting whatever the branch last did.
+      - run: npm run typecheck
+      - run: npm test
+
+      # A release tagged v0.2.0 must carry version 0.2.0. Publishing a
+      # mismatched version is not something npm can undo.
+      - name: Check the tag matches package.json
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p 'require("./package.json").version')"
+          if [ "$tag" != "$pkg" ]; then
+            echo "release tag is '$GITHUB_REF_NAME' (version '$tag') but package.json says '$pkg'" >&2
+            exit 1
+          fi
+          echo "publishing $pkg"
+
+      # tsc -> dist/, which is what `files` ships. `prepack` runs this again
+      # under `npm publish`; doing it here surfaces a build failure before
+      # anything is sent.
+      - run: npm run build
+
+      # A prerelease ("v0.2.0-rc.1") goes out under the `next` tag so it never
+      # becomes what `npm install bee-wasm-js` resolves to.
+      - name: Publish to npm
+        run: npm publish --provenance --access public --tag "$NPM_TAG"
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TAG: ${{ github.event.release.prerelease && 'next' || 'latest' }}

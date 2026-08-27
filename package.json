@@ -1,0 +1,62 @@
+{
+  "name": "bee-wasm-js",
+  "version": "0.1.0",
+  "description": "Build, test and run Swarm WASM modules for Bee's experimental WASM compute engine",
+  "license": "BSD-3-Clause",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AuHau/bee-wasm-js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/AuHau/bee-wasm-js/issues"
+  },
+  "homepage": "https://github.com/AuHau/bee-wasm-js#readme",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "bee-wasm": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "assembly",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "examples": "node --disable-warning=ExperimentalWarning scripts/build-examples.ts",
+    "test": "npm run examples && node --disable-warning=ExperimentalWarning --test \"test/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "rm -rf dist examples/*/build"
+  },
+  "keywords": [
+    "swarm",
+    "ethswarm",
+    "bee",
+    "wasm",
+    "assemblyscript"
+  ],
+  "dependencies": {
+    "@ethersphere/bee-js": "^13.0.0",
+    "assemblyscript": "^0.28.20"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.1",
+    "bee-wasm-js": "file:.",
+    "typescript": "^5.9.3"
+  }
+}
