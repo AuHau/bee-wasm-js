@@ -5,11 +5,16 @@
  * on the module (`invalid-module`) rather than a link failure surfacing as a
  * trap — see `checkImports` in `pkg/compute/wazero.go`. Running the same rules
  * at build time turns that verdict into an error message with a fix.
+ *
+ * One rule here is stricter than bee's: the exported memory. Bee does not
+ * require one, but a module without it is useless — see the message below.
  */
 
 import {
   SWARM_EXPORTS,
+  SWARM_HOST_EXPORTS,
   SWARM_MODULE,
+  SWARM_RESPONSE_EXPORTS,
   WASI_ENTRYPOINT,
   WASI_MODULE,
 } from "./types.ts";
@@ -94,11 +99,16 @@ export function checkModule(
         }
         break;
       case SWARM_MODULE:
+        // The response half causes no node work, so bee defines it whether or
+        // not node access is available.
+        if (isSwarmExport(SWARM_RESPONSE_EXPORTS, imported.name)) break;
         if (!hostAvailable) {
           problems.push(
-            `imports "${SWARM_MODULE}.${imported.name}" but node access is not available`
+            isSwarmExport(SWARM_HOST_EXPORTS, imported.name)
+              ? `imports "${SWARM_MODULE}.${imported.name}" but node access is not available`
+              : `imports unknown function "${SWARM_MODULE}.${imported.name}"; the host module defines ${SWARM_EXPORTS.join(", ")}`
           );
-        } else if (!SWARM_EXPORTS.includes(imported.name as (typeof SWARM_EXPORTS)[number])) {
+        } else if (!isSwarmExport(SWARM_HOST_EXPORTS, imported.name)) {
           problems.push(
             `imports unknown function "${SWARM_MODULE}.${imported.name}"; the host module defines ${SWARM_EXPORTS.join(", ")}`
           );
@@ -129,12 +139,21 @@ export function checkModule(
   }
 
   if (!exports.some((e) => e.kind === "memory" && e.name === "memory")) {
+    // Bee does not check this: checkImports rejects an *imported* memory and
+    // nothing else. But the harness reads guest buffers through the export, and
+    // a module with no memory answers INVALID to every call that moves bytes, so
+    // it is worth failing the build over rather than shipping.
     problems.push(
-      `does not export its memory as "memory"; the local harness reads guest buffers through that export, and a module reaching the node must define a memory for the host calls to read at all`
+      `does not export its memory as "memory"; the local harness reads guest buffers through that export, and a module with no memory gets INVALID from every host call that moves bytes (bee itself does not reject this, so it is a harness requirement rather than an ABI rule)`
     );
   }
 
   return problems;
+}
+
+/** Case-sensitive membership test over one of the export lists. */
+function isSwarmExport(names: readonly string[], name: string): boolean {
+  return names.includes(name);
 }
 
 /** Throws ModuleVerificationError unless the module links in the sandbox. */

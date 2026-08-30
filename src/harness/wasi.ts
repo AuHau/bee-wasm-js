@@ -44,8 +44,15 @@ export class UnsupportedSyscallError extends Error {
 export interface WasiOptions {
   /** Request body, handed to the guest on stdin. */
   input: Uint8Array;
-  /** Environment the guest sees. Bee never inherits the host environment. */
-  env: Record<string, string>;
+  /**
+   * Environment the guest sees, in order. Bee never inherits the host
+   * environment.
+   *
+   * Ordered pairs rather than an object because the guest can observe the order
+   * through `environ_get`, and bee fixes it deliberately (`Request.Env` is a
+   * slice for the same reason).
+   */
+  env: ReadonlyArray<readonly [string, string]>;
   /** Resolves the guest's memory, which may grow between calls. */
   memory: () => WebAssembly.Memory;
   onStdout: (chunk: Uint8Array) => void;
@@ -78,9 +85,7 @@ export function createWasi(options: WasiOptions): WebAssembly.ModuleImports {
   const bytes = () => new Uint8Array(options.memory().buffer);
   let stdinPos = 0;
 
-  const environ = Object.entries(options.env).map(([key, value]) =>
-    Buffer.from(`${key}=${value}\0`, "utf8")
-  );
+  const environ = options.env.map(([key, value]) => Buffer.from(`${key}=${value}\0`, "utf8"));
 
   /** Reads an iovec array as [pointer, length] pairs. */
   const readIovs = (iovs: number, iovsLen: number): Array<[number, number]> => {

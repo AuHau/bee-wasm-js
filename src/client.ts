@@ -19,7 +19,7 @@ import {
   type RedundantUploadOptions,
 } from "@ethersphere/bee-js";
 
-import type { ExecutionResult, Limits, Status } from "./types.ts";
+import type { ExecutionResult, Limits, ResponseMeta, Status } from "./types.ts";
 
 export interface BeeClientOptions extends BeeOptions {
   /** Node API endpoint, e.g. http://localhost:1633. */
@@ -37,8 +37,21 @@ export interface ExecuteOptions extends Limits {
   input?: Uint8Array | string;
   /** HTTP method the module sees as REQUEST_METHOD. Default POST. */
   method?: string;
-  /** Representation to ask for. JSON returns the full envelope. */
+  /**
+   * Representation to ask for.
+   *
+   * `application/json` returns the envelope and reports the module's own status
+   * and headers as fields rather than applying them, which is what makes them
+   * observable. The others return the module's raw output; the module's
+   * Content-Type then wins over the negotiated one.
+   */
   accept?: "application/json" | "application/octet-stream" | "text/html";
+  /** Path after the address, reaching the module as PATH_INFO. */
+  path?: string;
+  /** Query string, with or without a leading "?". */
+  query?: string;
+  /** Extra request headers. Only the ones the node forwards reach the module. */
+  headers?: Record<string, string>;
 }
 
 export interface RemoteExecutionResult extends ExecutionResult {
@@ -97,13 +110,16 @@ export class BeeClient {
     options: ExecuteOptions = {}
   ): Promise<RemoteExecutionResult> {
     const target = typeof address === "string" ? address : new Reference(address).toHex();
-    const url = `${this.bee.url}/@/${target}`;
+    const path = options.path ? (options.path.startsWith("/") ? options.path : `/${options.path}`) : "";
+    const query = options.query ? (options.query.startsWith("?") ? options.query : `?${options.query}`) : "";
+    const url = `${this.bee.url}/@/${target}${path}${query}`;
 
     const accept = options.accept ?? "application/json";
     const headers: Record<string, string> = {
       ...this.headers,
       accept,
       "content-type": "application/octet-stream",
+      ...options.headers,
     };
     setLimit(headers, "swarm-wasm-memory-limit", options.memory);
     setLimit(headers, "swarm-wasm-host-calls-limit", options.hostCalls);
@@ -140,7 +156,18 @@ export class BeeClient {
       if (!headerStatus) {
         throw responseError(method, url, response, Buffer.from(output).toString("utf8"));
       }
-      return { status: headerStatus, output, httpStatus: response.status };
+      // In a raw representation the module's metadata was applied rather than
+      // reported, so what comes back is the actual response. It cannot be
+      // separated from the node's own headers; ask for JSON when that matters.
+      return {
+        status: headerStatus,
+        output,
+        httpStatus: response.status,
+        response: {
+          status: response.status,
+          headers: headerPairs(response.headers),
+        },
+      };
     }
 
     const body = await readBody(response);
@@ -150,6 +177,7 @@ export class BeeClient {
         output: body.output ? new Uint8Array(Buffer.from(body.output, "base64")) : new Uint8Array(0),
         trapMessage: body.trapMessage,
         httpStatus: response.status,
+        response: responseMetaOf(body),
       };
     }
     throw responseError(method, url, response, body);
@@ -161,6 +189,22 @@ interface ExecuteEnvelope {
   status: Status;
   output?: string;
   trapMessage?: string;
+  httpStatus?: number;
+  headers?: Record<string, string[]>;
+}
+
+/**
+ * Reads what the module asked for out of the envelope. Absent when it asked for
+ * nothing, or when the run did not finish cleanly — the node reports metadata
+ * only for a clean run.
+ */
+function responseMetaOf(body: ExecuteEnvelope): ResponseMeta | undefined {
+  if (body.httpStatus === undefined && !body.headers) return undefined;
+  const headers: Array<[string, string]> = [];
+  for (const [name, values] of Object.entries(body.headers ?? {})) {
+    for (const value of values) headers.push([name, value]);
+  }
+  return { status: body.httpStatus, headers };
 }
 
 function isEnvelope(body: unknown): body is ExecuteEnvelope {
@@ -183,6 +227,13 @@ async function readBody(response: Response): Promise<unknown> {
     }
   }
   return text;
+}
+
+/** Flattens a fetch Headers into ordered name/value pairs. */
+function headerPairs(headers: Headers): Array<[string, string]> {
+  const pairs: Array<[string, string]> = [];
+  headers.forEach((value, name) => pairs.push([name, value]));
+  return pairs;
 }
 
 /** Shapes a node-level failure the way bee-js shapes its own. */

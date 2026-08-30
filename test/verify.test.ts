@@ -71,3 +71,20 @@ test("inspectModule reports imports and exports", async () => {
   assert.ok(exports.some((entry) => entry.name === "_start" && entry.kind === "function"));
   assert.ok(exports.some((entry) => entry.name === "memory" && entry.kind === "memory"));
 });
+
+test("accepts the response functions when node access is unavailable", async () => {
+  // Shaping a response causes no node work, so bee defines those two functions
+  // whether or not it has a host. A module that only sets a Content-Type must
+  // therefore verify clean against a node with node access switched off.
+  const problems = checkModule(await fixture("respheaders"), { hostAvailable: false });
+  assert.deepEqual(problems, []);
+});
+
+test("still rejects the data functions when node access is unavailable", async () => {
+  const problems = checkModule(await fixture("respbad"), { hostAvailable: false });
+  assert.deepEqual(problems, []);
+
+  const reaching = checkModule(await example("upload"), { hostAvailable: false });
+  assert.equal(reaching.length, 1);
+  assert.match(reaching[0]!, /node access is not available/);
+});

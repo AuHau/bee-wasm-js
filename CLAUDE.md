@@ -57,18 +57,20 @@ examples. Without it every example build fails with `File
 
 | path | what it holds |
 |---|---|
-| `assembly/abi.ts` | the five `@external("swarm", …)` declarations, `Code` enum |
+| `assembly/abi.ts` | the seven `@external("swarm", …)` declarations, `Code` enum |
 | `assembly/wasi.ts` | the minimal `wasi_snapshot_preview1` declarations the library uses |
-| `assembly/io.ts` | `readInput`, `writeOutput`, `requestMethod`, env parsing |
+| `assembly/io.ts` | `readInput`, `writeOutput`, and the CGI request accessors |
 | `assembly/swarm.ts` | typed wrappers implementing the caller-provides-buffer protocol |
+| `assembly/response.ts` | `setStatus`, `setHeader`, `setContentType`, `redirect` |
 | `assembly/runtime.ts` | `abort`/`trace`/`seed` replacements, bound via `--use` |
-| `src/types.ts` | constants mirrored from bee (codes, limits, statuses) |
+| `src/types.ts` | constants mirrored from bee (codes, limits, statuses, the header lists) |
+| `src/cgi.ts` | mirrors `executeEnv` from bee's `pkg/api/execute_env.go` |
 | `src/verify.ts` | mirrors `checkImports` from bee's `pkg/compute/wazero.go` |
 | `src/build.ts` | `asc` invocation, flag defaults, the `--use` fallback |
-| `src/harness/` | WASI shim, `MemoryHost`, `runLocal` |
+| `src/harness/` | WASI shim, `MemoryHost`, `runLocal`, `ResponseState` |
 | `src/client.ts` | `BeeClient`: bee-js for `/bytes`, hand-rolled for `/@/…` |
 | `src/cli.ts` | `bee-wasm build \| inspect \| run \| upload \| exec` |
-| `examples/*/assembly/index.ts` | echo, transform, upload, nested |
+| `examples/*/assembly/index.ts` | echo, transform, upload, nested, webpage |
 | `.github/workflows/` | `test.yml` on every push and PR, `publish.yml` on a published release |
 
 ## Releasing
@@ -143,9 +145,25 @@ sibling of this directory):
 | `pkg/compute/wazero.go` | import rules and run classification |
 | `pkg/api/execute.go` | the endpoint, its headers, the response envelope |
 | `pkg/api/host.go` | what a host call does to the node |
+| `pkg/api/execute_env.go` | the CGI environment and the request-header allowlist |
+| `pkg/api/router.go` | the two routes and how `PATH_INFO` is derived |
 
 `src/types.ts` mirrors the constants, `src/verify.ts` the import rules,
-`src/harness/run.ts` the budget accounting.
+`src/cgi.ts` the environment derivation, `src/harness/run.ts` the budget
+accounting and the response-header caps.
+
+**The swarm module has two halves.** The five data functions exist only when the
+node has node access; `swarm_response_status` and `swarm_response_header` always
+do, because shaping a response causes it no work. `verify.ts` and the harness both
+fork on this, and `SWARM_EXPORTS` is the union of the two lists rather than a
+single constant. A module that only sets a Content-Type must verify clean with
+`hostAvailable: false` — there is a test for exactly that.
+
+**`verify.ts` is stricter than bee in one place.** Bee does not require an
+exported memory; `checkImports` rejects an *imported* one and nothing else. The
+harness needs the export to read guest buffers, and a module without a memory
+gets `INVALID` from every call that moves bytes, so the rule stays — but the
+message says it is ours, not the ABI's. Do not "fix" it by claiming bee checks it.
 
 ## Testing
 
@@ -156,6 +174,22 @@ sibling of this directory):
   would reject.
 - Add a fixture plus a test whenever you add a rejection rule to `verify.ts`.
 - Nothing in the test suite talks to a network. Keep it that way.
+
+## Response and request metadata
+
+The response half returns codes rather than trapping, like everything else, and
+the harness mirrors bee's **order of checks** as well as its outcomes: lengths
+before any memory is read, then syntax, then the denylist, then the caps. A
+module must get the same code locally and on a node, so `test/response.test.ts`
+asserts the same numbers `pkg/compute/response_test.go` does. If you change one
+side, change both.
+
+Two invariants that are easy to break:
+
+- the environment is an **ordered** list, not an object — a guest observes the
+  order through `environ_get`, and bee fixes it deliberately.
+- response metadata is attached only on `status === "ok"`, mirroring the
+  commit-on-clean-run rule uploads already follow.
 
 ## Not yet verified
 

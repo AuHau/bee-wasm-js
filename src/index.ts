@@ -48,13 +48,33 @@ export {
   DEFAULT_DEPTH,
   DEFAULT_HOST_BYTES,
   DEFAULT_HOST_CALLS,
+  DEFAULT_RESPONSE_HEADER_BYTES,
+  DEFAULT_RESPONSE_HEADERS,
   MAX_CHUNK_LENGTH,
+  MAX_RESPONSE_HEADER_NAME_LENGTH,
+  MAX_RESPONSE_HEADER_VALUE_LENGTH,
+  REQUEST_HEADER_ALLOWLIST,
+  RESPONSE_HEADER_DENY_PREFIXES,
+  RESPONSE_HEADER_DENYLIST,
   SWARM_EXPORTS,
+  SWARM_HOST_EXPORTS,
   SWARM_MODULE,
+  SWARM_RESPONSE_EXPORTS,
   WASI_ENTRYPOINT,
   WASI_MODULE,
   codeName,
   fromHex,
+  isDeniedResponseHeader,
   toHex,
 } from "./types.ts";
-export type { ExecutionResult, Limits, Status } from "./types.ts";
+export type { ExecutionResult, Limits, ResponseMeta, Status } from "./types.ts";
+
+export {
+  DEFAULT_MAX_ENV_BYTES,
+  FORBIDDEN_REQUEST_HEADERS,
+  MAX_REQUEST_HEADER_VALUE_LENGTH,
+  buildCgiEnv,
+  cgiName,
+  envSize,
+} from "./cgi.ts";
+export type { CgiOptions, EnvVar } from "./cgi.ts";

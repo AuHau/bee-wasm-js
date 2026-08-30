@@ -9,10 +9,10 @@ import { parseArgs } from "node:util";
 import { BeeError, BeeResponseError } from "@ethersphere/bee-js";
 
 import { BuildError, build } from "./build.ts";
-import { BeeClient } from "./client.ts";
+import { BeeClient, type ExecuteOptions } from "./client.ts";
 import { MemoryHost } from "./harness/host.ts";
 import { runLocal } from "./harness/run.ts";
-import { fromHex, toHex } from "./types.ts";
+import { fromHex, type ResponseMeta, toHex } from "./types.ts";
 import { ModuleVerificationError, checkModule, inspectModule } from "./verify.ts";
 
 const USAGE = `bee-wasm — Swarm WASM modules
@@ -31,6 +31,9 @@ const USAGE = `bee-wasm — Swarm WASM modules
     -i, --input <file>    request body ("-" reads stdin)
     --input-hex <hex>     request body given as hex, e.g. a reference
     -m, --method <verb>   REQUEST_METHOD (default POST)
+    --url <path?query>    PATH_INFO and QUERY_STRING, e.g. /blob/abc?raw=1
+    --script-name <path>  SCRIPT_NAME, where the module is mounted
+    --header <name:value> a request header (repeatable)
     --seed <file>         store a file in the in-memory node first
     --batch <hex>         batch id the module may upload with
     --host-calls <n>      host call budget (default 64)
@@ -47,6 +50,10 @@ const USAGE = `bee-wasm — Swarm WASM modules
     --input-hex <hex>     request body given as hex, e.g. a reference
     -m, --method <verb>   HTTP method (default POST)
     -o, --out <file>      write the output here instead of stdout
+    --path <path>         path after the address, reaching the module as PATH_INFO
+    --query <string>      query string
+    --header <name:value> a request header (repeatable)
+    --accept <type>       application/json | application/octet-stream | text/html
     --entrypoint <name>   Swarm-Wasm-Entrypoint
     --host-calls <n>      Swarm-Wasm-Host-Calls-Limit
     --host-bytes <n>      Swarm-Wasm-Host-Bytes-Limit
@@ -138,6 +145,30 @@ async function inspectCommand(argv: string[]): Promise<number> {
   return 1;
 }
 
+/** Parses repeated `--header name:value` flags. */
+function parseHeaders(flags: string[] | undefined): Record<string, string> | undefined {
+  if (!flags?.length) return undefined;
+  const headers: Record<string, string> = {};
+  for (const flag of flags) {
+    const at = flag.indexOf(":");
+    if (at < 0) continue;
+    headers[flag.slice(0, at).trim()] = flag.slice(at + 1).trim();
+  }
+  return headers;
+}
+
+/**
+ * Reports what the module asked for, on stderr so it does not contaminate the
+ * output a caller may be piping.
+ */
+function writeResponseMeta(response: ResponseMeta | undefined): void {
+  if (!response) return;
+  if (response.status !== undefined) process.stderr.write(`http_status=${response.status}\n`);
+  for (const [name, value] of response.headers) {
+    process.stderr.write(`header ${name}: ${value}\n`);
+  }
+}
+
 async function runCommand(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -152,10 +183,13 @@ async function runCommand(argv: string[]): Promise<number> {
       "host-bytes": { type: "string" },
       depth: { type: "string" },
       entrypoint: { type: "string" },
+      url: { type: "string" },
+      "script-name": { type: "string" },
+      header: { type: "string", multiple: true },
     },
   });
-  const path = positionals[0];
-  if (!path) {
+  const modulePath = positionals[0];
+  if (!modulePath) {
     process.stderr.write("run: a module is required\n");
     return 1;
   }
@@ -166,9 +200,12 @@ async function runCommand(argv: string[]): Promise<number> {
     process.stderr.write(`seeded ${seed} at ${toHex(host.seedBytes(data))}\n`);
   }
 
-  const result = runLocal(new Uint8Array(await readFile(path)), {
+  const result = runLocal(new Uint8Array(await readFile(modulePath)), {
     input: values["input-hex"] ? fromHex(values["input-hex"]) : await readInput(values.input),
     method: values.method,
+    url: values.url,
+    scriptName: values["script-name"],
+    headers: parseHeaders(values.header),
     host,
     limits: {
       entrypoint: values.entrypoint,
@@ -184,6 +221,7 @@ async function runCommand(argv: string[]): Promise<number> {
       (result.trapMessage ? ` trap=${result.trapMessage}` : "") +
       "\n"
   );
+  writeResponseMeta(result.response);
   process.stdout.write(result.output);
   return result.status === "ok" ? 0 : 1;
 }
@@ -224,6 +262,10 @@ async function execCommand(argv: string[]): Promise<number> {
       "host-calls": { type: "string" },
       "host-bytes": { type: "string" },
       depth: { type: "string" },
+      path: { type: "string" },
+      query: { type: "string" },
+      header: { type: "string", multiple: true },
+      accept: { type: "string" },
     },
   });
   const address = positionals[0];
@@ -236,6 +278,10 @@ async function execCommand(argv: string[]): Promise<number> {
   const result = await client.execute(address, {
     input: values["input-hex"] ? fromHex(values["input-hex"]) : await readInput(values.input),
     method: values.method,
+    path: values.path,
+    query: values.query,
+    headers: parseHeaders(values.header),
+    accept: values.accept as ExecuteOptions["accept"],
     entrypoint: values.entrypoint,
     hostCalls: values["host-calls"] ? Number(values["host-calls"]) : undefined,
     hostBytes: values["host-bytes"] ? Number(values["host-bytes"]) : undefined,
@@ -245,6 +291,7 @@ async function execCommand(argv: string[]): Promise<number> {
   process.stderr.write(
     `status=${result.status}` + (result.trapMessage ? ` trap=${result.trapMessage}` : "") + "\n"
   );
+  writeResponseMeta(result.response);
   if (values.out) await writeFile(values.out, result.output);
   else process.stdout.write(result.output);
   return result.status === "ok" ? 0 : 1;

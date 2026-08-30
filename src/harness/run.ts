@@ -12,15 +12,22 @@
  * synchronous too.
  */
 
+import { buildCgiEnv } from "../cgi.ts";
 import {
   ADDRESS_LENGTH,
   Code,
   DEFAULT_DEPTH,
   DEFAULT_HOST_BYTES,
   DEFAULT_HOST_CALLS,
+  DEFAULT_RESPONSE_HEADER_BYTES,
+  DEFAULT_RESPONSE_HEADERS,
   type ExecutionResult,
+  isDeniedResponseHeader,
   type Limits,
   MAX_CHUNK_LENGTH,
+  MAX_RESPONSE_HEADER_NAME_LENGTH,
+  MAX_RESPONSE_HEADER_VALUE_LENGTH,
+  type ResponseMeta,
   type Status,
   WASI_ENTRYPOINT,
   WASI_MODULE,
@@ -47,13 +54,37 @@ export interface RunOptions {
   host?: SwarmHost | null;
   /** Budgets for the execution tree. */
   limits?: Limits;
-  /** Extra environment variables. REQUEST_METHOD is set from `method`. */
+  /**
+   * Extra environment variables, appended after the derived ones.
+   *
+   * Bee derives everything a module sees from the request, so prefer `path`,
+   * `query` and `headers`: this is for a variable the node would not set, which
+   * is a thing to reach for rarely.
+   */
   env?: Record<string, string>;
+  /** PATH_INFO: "" for `/@/{addr}`, "/" for `/@/{addr}/`, "/x/y" beyond. */
+  path?: string;
+  /** QUERY_STRING, raw and undecoded, with no leading "?". */
+  query?: string;
+  /** SCRIPT_NAME: where the module is mounted. */
+  scriptName?: string;
+  /** Request headers. Only the ones bee forwards reach the guest. */
+  headers?: Record<string, string | string[]>;
+  /**
+   * A path and query in one, e.g. "/blob/abc?raw=1". A convenience over setting
+   * `path` and `query` separately; those win if both are given.
+   */
+  url?: string;
 }
 
 export interface RunResult extends ExecutionResult {
   /** What the module wrote to stderr. The node discards this. */
   stderr: string;
+  /**
+   * The status and headers the module set, absent when it set none or when the
+   * run did not finish cleanly.
+   */
+  response?: ResponseMeta;
   /** Host calls the execution tree made. */
   hostCallsUsed: number;
   /** Bytes the host calls moved, in both directions. */
@@ -112,12 +143,31 @@ export function runLocal(wasm: Uint8Array, options: RunOptions = {}): RunResult 
       ? new Uint8Array(Buffer.from(options.input, "utf8"))
       : (options.input ?? new Uint8Array(0));
 
+  const [urlPath, urlQuery] = splitUrl(options.url);
+  const method = options.method ?? "POST";
+  const response = new ResponseState(limits);
+
+  // The same derivation bee performs, so a module sees the same environment
+  // here as it does on a node.
+  const env: Array<readonly [string, string]> = [
+    ...buildCgiEnv({
+      method,
+      scriptName: options.scriptName ?? "",
+      path: options.path ?? urlPath,
+      query: options.query ?? urlQuery,
+      headers: options.headers,
+      contentLength: input.length,
+    }),
+    ...Object.entries(options.env ?? {}),
+  ];
+
   const result = execute(wasm, input, {
-    method: options.method ?? "POST",
-    env: options.env ?? {},
+    method,
+    env,
     host,
     limits,
     budget,
+    response,
     depth: 0,
   });
 
@@ -125,18 +175,94 @@ export function runLocal(wasm: Uint8Array, options: RunOptions = {}): RunResult 
 
   return {
     ...result,
+    // Only a clean run commits its response metadata, exactly as only a clean
+    // run commits its uploads.
+    response: result.status === "ok" && !response.empty ? response.snapshot() : undefined,
     hostCallsUsed: budget.maxCalls - budget.calls,
     hostBytesUsed: budget.maxBytes - budget.bytes,
   };
 }
 
+/** Splits "/path?query" into its parts. */
+function splitUrl(url: string | undefined): [path: string, query: string] {
+  if (!url) return ["", ""];
+  const at = url.indexOf("?");
+  return at < 0 ? [url, ""] : [url.slice(0, at), url.slice(at + 1)];
+}
+
 interface ExecutionContext {
   method: string;
-  env: Record<string, string>;
+  env: ReadonlyArray<readonly [string, string]>;
   host: SwarmHost | null;
   limits: Limits;
   budget: Budget;
+  /**
+   * The response the outermost execution is building. Nested executions get
+   * null, which is what makes the response calls answer DENIED there — a module
+   * fetched through swarm_execute must not rewrite its caller's response.
+   */
+  response: ResponseState | null;
   depth: number;
+}
+
+/**
+ * Accumulates what the guest asked for through `swarm_response_*`, applying the
+ * same caps and the same order of checks bee's `responseState` does. The order
+ * is the contract: a module must get the same result code here and on a node.
+ */
+class ResponseState {
+  status: number | undefined;
+  readonly headers: Array<[string, string]> = [];
+  private bytes = 0;
+  private readonly maxHeaders: number;
+  private readonly maxBytes: number;
+
+  constructor(limits: Limits) {
+    this.maxHeaders = limits.responseHeaders || DEFAULT_RESPONSE_HEADERS;
+    this.maxBytes = limits.responseHeaderBytes || DEFAULT_RESPONSE_HEADER_BYTES;
+  }
+
+  setStatus(code: number): Code {
+    // 1xx is refused: an informational status desynchronises the connection.
+    if (code < 200 || code > 599) return Code.INVALID;
+    this.status = code;
+    return Code.OK;
+  }
+
+  addHeader(name: string, value: string): Code {
+    if (!isValidHeaderName(name) || !isValidHeaderValue(value)) return Code.INVALID;
+    if (isDeniedResponseHeader(name)) return Code.DENIED;
+    if (this.headers.length >= this.maxHeaders) return Code.BUDGET_EXHAUSTED;
+    const size = name.length + value.length;
+    if (size > this.maxBytes - this.bytes) return Code.BUDGET_EXHAUSTED;
+    this.bytes += size;
+    this.headers.push([name, value]);
+    return Code.OK;
+  }
+
+  snapshot(): ResponseMeta {
+    return { status: this.status, headers: [...this.headers] };
+  }
+
+  get empty(): boolean {
+    return this.status === undefined && this.headers.length === 0;
+  }
+}
+
+/** An RFC 9110 token, which is what a header name must be. */
+function isValidHeaderName(name: string): boolean {
+  return name.length > 0 && /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name);
+}
+
+/**
+ * HTAB and printable ASCII only.
+ *
+ * Stricter than RFC 9110, which also permits obs-text: those bytes have no
+ * agreed encoding and are a smuggling surface. Rejecting control characters
+ * subsumes CR/LF injection.
+ */
+function isValidHeaderValue(value: string): boolean {
+  return !/[^\t\x20-\x7e]/.test(value);
 }
 
 /** Runs one module at the given nesting depth. */
@@ -174,17 +300,17 @@ function execute(
   const imports: WebAssembly.Imports = {
     [WASI_MODULE]: createWasi({
       input,
-      env: ctx.method ? { ...ctx.env, REQUEST_METHOD: ctx.method } : { ...ctx.env },
+      env: ctx.env,
       memory,
       onStdout: (chunk) => stdout.push(chunk),
       onStderr: (chunk) => stderr.push(chunk),
     }),
   };
-  if (ctx.host) {
-    imports["swarm"] = createSwarmModule(ctx, memory, (err) => {
-      if (!hostError) hostError = err;
-    });
-  }
+  // Always instantiated: the response half causes no node work, so bee defines
+  // it whether or not node access is available.
+  imports["swarm"] = createSwarmModule(ctx, memory, (err) => {
+    if (!hostError) hostError = err;
+  });
 
   const finish = (status: Status, trapMessage?: string): ExecutionResult & { stderr: string } => ({
     status,
@@ -233,7 +359,9 @@ function createSwarmModule(
   memory: () => WebAssembly.Memory,
   recordHostError: (err: Error) => void
 ): WebAssembly.ModuleImports {
-  const host = ctx.host as SwarmHost;
+  // null when the node runs without node access: the data half is then simply
+  // not defined, and a module importing it never links.
+  const host = ctx.host;
   const bytes = () => new Uint8Array(memory().buffer);
   const view = () => new DataView(memory().buffer);
 
@@ -340,7 +468,46 @@ function createSwarmModule(
     return Code.OK;
   };
 
+  // The response pair is always defined: it causes no node work, so bee offers
+  // it even with node access switched off. The check order below mirrors
+  // hostState.responseHeader in pkg/compute/host.go exactly — lengths before any
+  // memory is read, so an absurd length costs nothing.
+  const responseModule: WebAssembly.ModuleImports = {
+    swarm_response_status: (code: number): number => {
+      if (!ctx.response) return Code.DENIED;
+      return ctx.response.setStatus(code);
+    },
+
+    swarm_response_header: (
+      namePtr: number,
+      nameLen: number,
+      valuePtr: number,
+      valueLen: number
+    ): number => {
+      if (!ctx.response) return Code.DENIED;
+      if (
+        nameLen === 0 ||
+        nameLen > MAX_RESPONSE_HEADER_NAME_LENGTH ||
+        valueLen > MAX_RESPONSE_HEADER_VALUE_LENGTH
+      ) {
+        return Code.INVALID;
+      }
+      const name = read(namePtr, nameLen);
+      if (!name) return Code.INVALID;
+      const value = read(valuePtr, valueLen);
+      if (!value) return Code.INVALID;
+      return ctx.response.addHeader(
+        Buffer.from(name).toString("utf8"),
+        Buffer.from(value).toString("utf8")
+      );
+    },
+  };
+
+  if (!host) return responseModule;
+
   return {
+    ...responseModule,
+
     swarm_bytes_get: (addrPtr: number, bufPtr: number, bufLen: number, outLenPtr: number) =>
       get((address) => host.bytesGet(address), addrPtr, bufPtr, bufLen, outLenPtr),
 
@@ -388,7 +555,12 @@ function createSwarmModule(
       }
       if (!ctx.budget.useBytes(module.length)) return Code.BUDGET_EXHAUSTED;
 
-      const nested = execute(module, nestedInput, { ...ctx, depth: ctx.depth + 1 });
+      // The child shares the budget and the environment but never the response.
+      const nested = execute(module, nestedInput, {
+        ...ctx,
+        response: null,
+        depth: ctx.depth + 1,
+      });
       switch (nested.status) {
         case "ok":
           return deliver(bufPtr, bufLen, outLenPtr, nested.output);

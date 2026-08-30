@@ -151,3 +151,74 @@ test("sends no body on a GET", async (t) => {
 
   assert.equal(stub.calls[0]!.body, undefined);
 });
+
+test("execute addresses a path and query on the module", async (t) => {
+  const { calls } = stubFetch(t, json({ status: "ok", output: "" }));
+  const client = new BeeClient({ url: "http://node:1633" });
+
+  await client.execute("a".repeat(64), {
+    method: "GET",
+    path: "style.css",
+    query: "v=2",
+    headers: { "Swarm-Postage-Batch-Id": "f".repeat(64) },
+  });
+
+  const call = calls[0]!;
+  // A leading slash and "?" are added when the caller omits them.
+  assert.equal(call.url, `http://node:1633/@/${"a".repeat(64)}/style.css?v=2`);
+  assert.equal(call.headers["swarm-postage-batch-id"], "f".repeat(64));
+});
+
+test("execute reports the status and headers a module set", async (t) => {
+  stubFetch(
+    t,
+    json({
+      status: "ok",
+      output: Buffer.from("body{}").toString("base64"),
+      httpStatus: 201,
+      headers: { "Content-Type": ["text/css"], Link: ["</a>", "</b>"] },
+    })
+  );
+  const client = new BeeClient({ url: "http://node:1633" });
+
+  const result = await client.execute("a".repeat(64), { accept: "application/json" });
+
+  assert.equal(result.status, "ok");
+  assert.equal(text(result.output), "body{}");
+  assert.equal(result.response?.status, 201);
+  assert.deepEqual(result.response?.headers, [
+    ["Content-Type", "text/css"],
+    // Repeats survive the round trip through the envelope.
+    ["Link", "</a>"],
+    ["Link", "</b>"],
+  ]);
+});
+
+test("execute reports no response when the module set nothing", async (t) => {
+  stubFetch(t, json({ status: "ok", output: "" }));
+  const client = new BeeClient({ url: "http://node:1633" });
+
+  const result = await client.execute("a".repeat(64), { accept: "application/json" });
+
+  assert.equal(result.response, undefined);
+});
+
+test("a raw representation reports the response actually received", async (t) => {
+  stubFetch(
+    t,
+    new Response("body{}", {
+      status: 201,
+      headers: { "content-type": "text/css", "swarm-wasm-status": "ok" },
+    })
+  );
+  const client = new BeeClient({ url: "http://node:1633" });
+
+  const result = await client.execute("a".repeat(64), { accept: "application/octet-stream" });
+
+  assert.equal(result.status, "ok");
+  assert.equal(result.response?.status, 201);
+  assert.deepEqual(
+    result.response?.headers.find(([name]) => name === "content-type"),
+    ["content-type", "text/css"]
+  );
+});

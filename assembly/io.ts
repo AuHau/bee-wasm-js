@@ -2,6 +2,10 @@
 // stdin, whatever the module writes to stdout becomes the response. Stderr is
 // discarded by the node but captured by the local test harness, which makes it
 // the place for debug output.
+//
+// The rest of the request arrives through the environment, CGI-style: the
+// method, the path, the query and the allowlisted headers. The host environment
+// is never inherited, so these are the only variables a module ever sees.
 
 import {
   FD_STDERR,
@@ -106,6 +110,64 @@ export function getEnv(name: string): string {
  */
 export function requestMethod(): string {
   return getEnv("REQUEST_METHOD");
+}
+
+/**
+ * The path after the module's address, which is what a module routes on.
+ *
+ * Empty for `/@/{address}` and "/" for `/@/{address}/`. The difference is worth
+ * respecting: a page served at the bare form resolves its relative links against
+ * `/@/`, not against itself, so a module serving a page usually redirects the
+ * bare form to the trailing slash — see `scriptName`.
+ */
+export function pathInfo(): string {
+  return getEnv("PATH_INFO");
+}
+
+/** The raw, undecoded query string, with no leading "?". */
+export function queryString(): string {
+  return getEnv("QUERY_STRING");
+}
+
+/**
+ * Where this module is mounted, e.g. `/@/{address}`.
+ *
+ * It is the request path minus PATH_INFO, so `scriptName() + pathInfo()` is
+ * always the path the client asked for. Build self-links from it rather than
+ * hardcoding an address: it is also correct behind the `/v1/@/...` alias.
+ */
+export function scriptName(): string {
+  return getEnv("SCRIPT_NAME");
+}
+
+/** The full request target, including the query. */
+export function requestURI(): string {
+  return getEnv("REQUEST_URI");
+}
+
+/** Content type of the request body, empty when there was none. */
+export function requestContentType(): string {
+  return getEnv("CONTENT_TYPE");
+}
+
+/** Length of the request body, or -1 when the node did not report one. */
+export function requestContentLength(): i32 {
+  const raw = getEnv("CONTENT_LENGTH");
+  if (raw.length == 0) return -1;
+  const parsed = I32.parseInt(raw);
+  return parsed < 0 ? -1 : parsed;
+}
+
+/**
+ * An allowlisted request header, by its ordinary name.
+ *
+ * The node forwards only a fixed set — `Accept`, `User-Agent`,
+ * `Swarm-Postage-Batch-Id` and a handful more — and never `Authorization` or
+ * `Cookie`, so an absent value may mean the client did not send it or that the
+ * node does not forward it.
+ */
+export function requestHeader(name: string): string {
+  return getEnv("HTTP_" + name.toUpperCase().replaceAll("-", "_"));
 }
 
 /** Length of a NUL-terminated C string. */

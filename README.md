@@ -39,6 +39,7 @@ stdout. `_start` is the entrypoint, like any WASI command.
 // assembly/index.ts
 import { bytesGet, codeName, readInput, writeOutput, writeOutputString } from "bee-wasm-js/assembly";
 
+
 export function _start(): void {
   const reference = readInput();            // the request body: a 32-byte reference
   const result = bytesGet(reference);       // fetch what it points at
@@ -111,11 +112,35 @@ Import the guest library as `bee-wasm-js/assembly`.
 | `writeOutput(data: Uint8Array)` | append to the response body |
 | `writeOutputString(text: string)` | the same, UTF-8 encoded |
 | `writeError(text: string)` | stderr — discarded by the node, captured by the harness |
-| `requestMethod(): string` | the HTTP method the endpoint was called with |
 | `getEnv(name: string): string` | any request-derived variable; the host environment is never inherited |
 
-The node accepts every HTTP method and hands it to the module as
-`REQUEST_METHOD`, CGI-style, so one module can serve several verbs:
+### Reading the request
+
+The rest of the request arrives through the environment, CGI-style:
+
+| Function | Variable | Meaning |
+|---|---|---|
+| `requestMethod()` | `REQUEST_METHOD` | the HTTP method |
+| `pathInfo()` | `PATH_INFO` | the path after the address — this is what you route on |
+| `queryString()` | `QUERY_STRING` | the raw, undecoded query |
+| `scriptName()` | `SCRIPT_NAME` | where the module is mounted, e.g. `/@/{address}` |
+| `requestURI()` | `REQUEST_URI` | the full request target |
+| `requestContentType()` | `CONTENT_TYPE` | of the request body |
+| `requestContentLength()` | `CONTENT_LENGTH` | `-1` when the node reported none |
+| `requestHeader(name)` | `HTTP_*` | an allowlisted request header, by its ordinary name |
+
+`/@/{address}` and `/@/{address}/{path}` both serve, and `PATH_INFO` is what
+distinguishes them: empty for the bare form, `/` for a trailing slash, `/x/y`
+beyond. `scriptName() + pathInfo()` is always the path the client asked for,
+which is what to build self-links from — hardcoding an address breaks behind the
+`/v1/@/...` alias.
+
+The node forwards only a fixed set of request headers — `Accept`, `User-Agent`,
+`Swarm-Postage-Batch-Id` and a handful more — and never `Authorization` or
+`Cookie`, whatever the operator configures. So an empty `requestHeader` may mean
+the client did not send it *or* that the node does not forward it.
+
+Every HTTP method reaches the module, so one module can serve several verbs:
 
 ```ts
 export function _start(): void {
@@ -126,6 +151,61 @@ export function _start(): void {
 
 `OPTIONS` is the exception: the node answers it itself as a CORS preflight, so
 untrusted code never sees it.
+
+### Responding
+
+By default the node decides how your output is rendered: the status comes from
+the verdict and the content type from the *caller's* `Accept`. A module serving a
+web page needs both itself — a stylesheet is not `text/html` just because the
+browser asked for `text/html`.
+
+```ts
+setStatus(code: i32): Code
+setHeader(name: string, value: string): Code
+setContentType(value: string): Code
+redirect(location: string, code: i32 = 303): Code
+```
+
+```ts
+export function _start(): void {
+  if (pathInfo() == "/style.css") {
+    setContentType("text/css");
+    setHeader("Cache-Control", "max-age=3600");
+    writeOutputString("body { font: 16px system-ui }");
+    return;
+  }
+  setStatus(404);
+  setContentType("text/plain");
+  writeOutputString("not found\n");
+}
+```
+
+Neither call charges the host-call budget — they cause no node work — and both
+work on a node with node access switched off. They have their own bounds instead:
+32 headers and 8 KiB of name-plus-value, `BUDGET_EXHAUSTED` beyond.
+
+Four rules worth internalising:
+
+- **Only the outermost execution has a response.** A module reached through
+  `executeModule` gets `DENIED`, so a module you fetched from Swarm cannot
+  rewrite the content type you are serving.
+- **Only a clean run commits.** A module that traps sets no headers, exactly as
+  it stores nothing. Its partial *output* does survive — that is evidence about
+  what went wrong, while a header would be an instruction to follow.
+- **A status must be 200–599.** 5xx is allowed: `Swarm-Wasm-Status` still says
+  `ok`, which is what distinguishes your 500 from the node's.
+- **Some names are refused** with `DENIED`: `Swarm-Wasm-*`, `Access-Control-*`,
+  `Set-Cookie` and the origin-wide security headers — every module shares the
+  node's origin with the node's own authenticated API — plus the hop-by-hop and
+  framing headers. A malformed name or a control character in a value is
+  `INVALID`, which is also what stops CR/LF injection.
+
+How this reaches a client depends on what it asked for. `Accept:
+application/json` *reports* your status and headers in the envelope as
+`httpStatus` and `headers` without applying them. Every other representation
+applies them. A wildcard `Accept` reports by default and applies once you have
+set something — which is what lets a browser load your stylesheet, since a
+subresource request never names `text/html`.
 
 ### Reaching the node
 
@@ -190,6 +270,8 @@ length the node reported.
 | host calls | 64 | `Swarm-Wasm-Host-Calls-Limit` | fetch amplification |
 | host bytes | 32 MiB | `Swarm-Wasm-Host-Bytes-Limit` | memory and bandwidth blowup |
 | depth | 4 | `Swarm-Wasm-Depth-Limit` | runaway recursion |
+| response headers | 32 | — | unbounded response metadata |
+| response header bytes | 8 KiB | — | the same, by size |
 
 Headers may only *lower* a limit; the operator's configured maximum wins.
 
@@ -319,12 +401,16 @@ const reference = host.seedBytes("some data");
 const result = runLocal(wasm, {
   input: reference,          // Uint8Array or string
   method: "POST",            // becomes REQUEST_METHOD
+  url: "/blob/abc?raw=1",    // PATH_INFO and QUERY_STRING in one
+  scriptName: "/@/abc",      // where the module is mounted
+  headers: { accept: "text/css" },
   host,                      // omit for a fresh MemoryHost, null for no node access
   limits: { hostCalls: 8, hostBytes: 1 << 20, depth: 2 },
 });
 
 result.status;         // "ok" | "trap" | "invalid-module" | "host-error"
 result.output;         // Uint8Array
+result.response;       // { status, headers } the module set, or undefined
 result.stderr;         // what the module wrote to stderr, including abort messages
 result.hostCallsUsed;  // budget actually spent
 result.hostBytesUsed;
@@ -391,6 +477,9 @@ const address = await client.uploadModule(wasm);
 const result = await client.execute(address, {
   input: body,                 // Uint8Array or string
   method: "POST",
+  path: "/style.css",          // reaches the module as PATH_INFO
+  query: "v=2",                // QUERY_STRING
+  headers: { "Swarm-Postage-Batch-Id": batchId },
   entrypoint: "run",           // Swarm-Wasm-Entrypoint
   hostCalls: 16,               // Swarm-Wasm-Host-Calls-Limit
   hostBytes: 1 << 20,          // Swarm-Wasm-Host-Bytes-Limit
@@ -430,8 +519,10 @@ bee-wasm exec <address> [options]        run a module on a node
 ```
 
 `run` takes `--seed <file>` (store a file in the in-memory node first, printing
-its reference), `--input <file>` or `--input-hex <hex>`, `--method`, `--batch`
-and the three budget flags. `upload` and `exec` read `$BEE_API_URL` and
+its reference), `--input <file>` or `--input-hex <hex>`, `--method`, `--url`,
+`--script-name`, `--header name:value`, `--batch` and the three budget flags. It
+prints the status and headers the module set on stderr, so stdout stays pipeable.
+`exec` takes `--path`, `--query`, `--header` and `--accept` as well. `upload` and `exec` read `$BEE_API_URL` and
 `$BEE_POSTAGE_BATCH` when `--bee` and `--batch` are absent.
 
 ```bash
@@ -453,6 +544,7 @@ Each one is a complete module in `examples/`, exercised by the tests in `test/`:
 | [`transform`](examples/transform) | fetching a reference, branching on `NOT_FOUND` instead of trapping |
 | [`upload`](examples/upload) | storing the request body and returning its reference |
 | [`nested`](examples/nested) | running another module with `swarm_execute` |
+| [`webpage`](examples/webpage) | routing on `PATH_INFO`, per-path content types, a redirect and a 404 |
 
 ```bash
 npm run examples   # build them all into examples/*/build/
@@ -472,6 +564,9 @@ move, these are the files to read:
 | `pkg/compute/wazero.go` | the import rules and how a run is classified |
 | `pkg/api/execute.go` | the endpoint, its headers and the response envelope |
 | `pkg/api/host.go` | what a host call actually does to the node |
+| `pkg/api/execute_env.go` | the CGI environment and the request-header allowlist |
+| `pkg/api/router.go` | the two routes and how `PATH_INFO` is derived |
 
-`src/types.ts` mirrors the constants, `src/verify.ts` mirrors the import rules
-and `src/harness/run.ts` mirrors the budget accounting.
+`src/types.ts` mirrors the constants, `src/verify.ts` mirrors the import rules,
+`src/cgi.ts` mirrors the environment derivation and `src/harness/run.ts` mirrors
+the budget accounting and the response caps.

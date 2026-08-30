@@ -22,14 +22,27 @@ export const WASI_MODULE = "wasi_snapshot_preview1";
 /** Entrypoint of a WASI command module. */
 export const WASI_ENTRYPOINT = "_start";
 
-/** Exactly the functions the swarm host module defines. */
-export const SWARM_EXPORTS = [
+/**
+ * The functions the swarm host module defines that reach the node's data. They
+ * exist only when the node has node access.
+ */
+export const SWARM_HOST_EXPORTS = [
   "swarm_bytes_get",
   "swarm_bytes_put",
   "swarm_chunk_get",
   "swarm_chunk_put",
   "swarm_execute",
 ] as const;
+
+/**
+ * The functions that shape the HTTP response. They cause no node work, so bee
+ * defines them whether or not node access is available: setting a Content-Type
+ * is not a reason to need a host.
+ */
+export const SWARM_RESPONSE_EXPORTS = ["swarm_response_status", "swarm_response_header"] as const;
+
+/** Everything the swarm host module defines when node access is available. */
+export const SWARM_EXPORTS = [...SWARM_RESPONSE_EXPORTS, ...SWARM_HOST_EXPORTS] as const;
 
 /** Result code every swarm host function returns. */
 export const Code = {
@@ -60,6 +73,10 @@ export type Status = "ok" | "trap" | "invalid-module" | "host-error";
 
 /** Budgets bounding one execution tree. Zero or absent means the default. */
 export interface Limits {
+  /** Response headers a module may set. Default 32. */
+  responseHeaders?: number;
+  /** Total size of those headers, name plus value. Default 8 KiB. */
+  responseHeaderBytes?: number;
   /** Maximum linear memory, in bytes. */
   memory?: number;
   /** Exported function to invoke instead of `_start`. */
@@ -76,12 +93,89 @@ export interface Limits {
 export const DEFAULT_HOST_CALLS = 64;
 export const DEFAULT_HOST_BYTES = 32 * 1024 * 1024;
 export const DEFAULT_DEPTH = 4;
+export const DEFAULT_RESPONSE_HEADERS = 32;
+export const DEFAULT_RESPONSE_HEADER_BYTES = 8 * 1024;
+
+/**
+ * Hard caps on a single response header, not configurable on a node either. Both
+ * are checked before any guest memory is read, so an absurd length costs nothing.
+ */
+export const MAX_RESPONSE_HEADER_NAME_LENGTH = 128;
+export const MAX_RESPONSE_HEADER_VALUE_LENGTH = 4 * 1024;
+
+/**
+ * Response headers a guest may not set (`pkg/compute/host.go`). This is a
+ * denylist, unlike the request direction: a response header carries only what
+ * the guest already knows, while a request header carries the operator's
+ * secrets.
+ */
+export const RESPONSE_HEADER_DENY_PREFIXES = ["swarm-wasm-", "access-control-"] as const;
+
+export const RESPONSE_HEADER_DENYLIST = [
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "content-length",
+  "host",
+  "set-cookie",
+  "strict-transport-security",
+  "public-key-pins",
+  "clear-site-data",
+] as const;
+
+/** Whether a guest is forbidden from setting this response header. */
+export function isDeniedResponseHeader(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (RESPONSE_HEADER_DENY_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true;
+  return (RESPONSE_HEADER_DENYLIST as readonly string[]).includes(lower);
+}
+
+/**
+ * Request headers bee forwards to a module as CGI `HTTP_*` variables when the
+ * operator has not configured a list (`defaultRequestHeaders` in pkg/api).
+ * Authorization, Proxy-Authorization and Cookie can never be forwarded.
+ */
+export const REQUEST_HEADER_ALLOWLIST = [
+  "Accept",
+  "Accept-Language",
+  "Host",
+  "If-None-Match",
+  "If-Modified-Since",
+  "Range",
+  "Referer",
+  "User-Agent",
+  "X-Requested-With",
+  "Swarm-Postage-Batch-Id",
+] as const;
+
+/**
+ * The HTTP status and headers a module asked for through `swarm_response_*`.
+ *
+ * Absent when the module set nothing, which is the pre-existing behaviour: a
+ * module that never calls those functions is rendered exactly as it always was.
+ */
+export interface ResponseMeta {
+  /** The status the module set, or undefined when it set none. */
+  status?: number;
+  /** The headers it set, in order. Repeats are kept: Link and Vary repeat. */
+  headers: Array<[name: string, value: string]>;
+}
 
 /** Result of an execution, local or remote. */
 export interface ExecutionResult {
   status: Status;
   output: Uint8Array;
   trapMessage?: string;
+  /**
+   * What the module asked for through `swarm_response_*`. Populated only on a
+   * clean run: a module that traps sets no headers, as it stores nothing.
+   */
+  response?: ResponseMeta;
 }
 
 /** Hex encoding of an address, without a 0x prefix. */

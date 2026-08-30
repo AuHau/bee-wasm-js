@@ -8,6 +8,10 @@
 /** Length of a Swarm address, reference or postage batch id, in bytes. */
 export const ADDRESS_LENGTH: i32 = 32;
 
+/** Longest response header name and value the node accepts. */
+export const MAX_HEADER_NAME_LENGTH: i32 = 128;
+export const MAX_HEADER_VALUE_LENGTH: i32 = 4096;
+
 /**
  * Largest payload `swarm_chunk_put` accepts: an 8-byte span followed by up to
  * 4096 bytes of data.
@@ -20,9 +24,13 @@ export enum Code {
   OK = 0,
   /** Nothing is stored at that address. */
   NOT_FOUND = 1,
-  /** The node refused: an unusable batch, or a second batch in one execution. */
+  /**
+   * The node refused: an unusable batch, a second batch in one execution, a
+   * response header the guest may not set, or a response call from a nested
+   * module.
+   */
   DENIED = 2,
-  /** The call, byte or depth budget is spent. */
+  /** The call, byte, depth or response-header budget is spent. */
   BUDGET_EXHAUSTED = 3,
   /** The payload does not fit the buffer; the required length is at outLenPtr. */
   BUFFER_TOO_SMALL = 4,
@@ -80,6 +88,30 @@ export declare function swarm_chunk_put(
   dataPtr: usize,
   dataLen: u32,
   outAddrPtr: usize
+): u32;
+
+/**
+ * Sets the HTTP status. 200-599 only; the last call wins.
+ *
+ * DENIED when nested: the response belongs to the outermost execution.
+ */
+// @ts-ignore: decorator
+@external("swarm", "swarm_response_status")
+export declare function swarm_response_status(code: u32): u32;
+
+/**
+ * Appends a response header.
+ *
+ * Neither this nor swarm_response_status charges the host-call budget — they
+ * cause no node work — but both have their own caps, and some names are refused.
+ */
+// @ts-ignore: decorator
+@external("swarm", "swarm_response_header")
+export declare function swarm_response_header(
+  namePtr: usize,
+  nameLen: u32,
+  valuePtr: usize,
+  valueLen: u32
 ): u32;
 
 // @ts-ignore: decorator
